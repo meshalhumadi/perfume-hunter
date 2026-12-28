@@ -13,6 +13,7 @@
 import asyncio
 import getpass
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -21,6 +22,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 # توكن الـ Codespace ما يقدر يرفع ملفات الـ workflow ولا يحفظ أسرار، فنستخدم دخولك أنت
 ENV = {k: v for k, v in os.environ.items() if k not in ("GITHUB_TOKEN", "GH_TOKEN")}
+
+
+def clean(text):
+    """يشيل رموز اللصق المخفية (مثل ESC[200~) والمسافات."""
+    text = re.sub(r"\x1b\[[0-9;]*[~A-Za-z]", "", text or "")
+    return "".join(c for c in text if c.isprintable()).strip()
 
 
 def gh(*args, input_text=None, check=True):
@@ -64,25 +71,55 @@ async def telegram_login():
     from telethon.sessions import StringSession
 
     print("\n=== الخطوة ٣: مفاتيح تلقرام ===")
-    api_id = input("api_id (أرقام من my.telegram.org): ").strip()
-    api_hash = input("api_hash: ").strip()
+    api_id = clean(input("api_id (أرقام من my.telegram.org): "))
+    api_hash = clean(input("api_hash: "))
     if not api_id.isdigit() or not api_hash:
         sys.exit("api_id لازم يكون أرقام و api_hash ما يكون فاضي. شغّل setup.py مرة ثانية.")
-    token = getpass.getpass("توكن البوت من BotFather (ما يظهر وأنت تلصقه، عادي): ").strip()
+    token = clean(getpass.getpass("توكن البوت من BotFather (ما يظهر وأنت تلصقه، عادي): "))
+    found = re.search(r"\d+:[A-Za-z0-9_-]{30,}", token)
+    token = found.group(0) if found else token
     r = httpx.get(f"https://api.telegram.org/bot{token}/getMe", timeout=30).json()
     if not r.get("ok"):
         sys.exit("توكن البوت غير صحيح. انسخه من BotFather من جديد وشغّل setup.py مرة ثانية.")
     bot_name = r["result"]["username"]
 
-    print("\nالحين تسجيل الدخول لحسابك في تلقرام: رقم جوالك بالصيغة الدولية (+9665...)،")
-    print("وبعده الكود اللي يوصلك في تطبيق تلقرام، وكلمة مرور التحقق بخطوتين لو عندك.\n")
     client = TelegramClient(StringSession(), int(api_id), api_hash)
-    await client.start()
+    await client.connect()
+    way = input("\nتسجيل الدخول لتلقرام: اضغط Enter للدخول بمسح QR (أسهل)، أو اكتب code للدخول بالكود: ")
+    if clean(way).lower() == "code":
+        print("رقم جوالك بالصيغة الدولية (+9665...)، وبعده الكود اللي يوصلك في محادثة Telegram داخل التطبيق.\n")
+        await client.start()
+    else:
+        await qr_login(client)
     me = await client.get_me()
     session = client.session.save()
     await client.disconnect()
     print(f"تم الدخول باسم {me.first_name}.")
     return {"TG_API_ID": api_id, "TG_API_HASH": api_hash, "BOT_TOKEN": token, "TG_SESSION": session}, bot_name
+
+
+async def qr_login(client):
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "qrcode"], check=True)
+    import qrcode
+    from telethon.errors import SessionPasswordNeededError
+    print("\nفي جوالك: تلقرام > الإعدادات > الأجهزة (Devices) > ربط جهاز (Link Desktop Device)،")
+    print("وامسح الـ QR اللي بيطلع تحت. يتجدد كل نص دقيقة تقريبًا، ولو انتهى بيطلع لك واحد جديد.\n")
+    qr = await client.qr_login()
+    for _ in range(8):
+        code = qrcode.QRCode(border=2)
+        code.add_data(qr.url)
+        code.print_ascii(invert=True)
+        try:
+            await qr.wait(timeout=30)
+            return
+        except asyncio.TimeoutError:
+            print("\nانتهى الـ QR، هذا واحد جديد:\n")
+            await qr.recreate()
+        except SessionPasswordNeededError:
+            pw = getpass.getpass("كلمة مرور التحقق بخطوتين (ما تظهر وأنت تكتبها): ")
+            await client.sign_in(password=clean(pw))
+            return
+    sys.exit("ما انمسح الـ QR. شغّل setup.py مرة ثانية.")
 
 
 def save_secrets(secrets):
