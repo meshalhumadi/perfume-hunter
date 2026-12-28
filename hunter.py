@@ -116,7 +116,9 @@ class Hunt:
                     window += tokens[j]
                     if len(window) > len(key) + limit:
                         break
-                    if len(window) >= len(key) - limit and _distance(window, key, limit) <= limit:
+                    # الحرف الأول لازم يطابق، عشان "أروماتيك" ما تنحسب "كروماتيك"
+                    if len(window) >= len(key) - limit and window[0] == key[0] \
+                            and _distance(window, key, limit) <= limit:
                         return alias
         return None
 
@@ -482,7 +484,7 @@ async def run_once():
                     seen_text = ocr_text(data)
                     jpeg = None
                     for uid, h in list(left):
-                        alias = h.match(seen_text, fuzzy_extra=1)
+                        alias = h.match(seen_text)
                         weak = None if alias else h.match_weak(seen_text)
                         if alias or weak:
                             how = ("قريت اسمه في الصورة" if alias else
@@ -536,8 +538,8 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == "testphoto":
         text = ocr_text(Path(sys.argv[2]).read_bytes())
         hunts = [Hunt(h) for h in DEFAULT_HUNTS]
-        hits = [h.name + ("" if h.match(text, fuzzy_extra=1) else " (ممكن، من اسم الماركة)")
-                for h in hunts if h.match(text, fuzzy_extra=1) or h.match_weak(text)]
+        hits = [h.name + ("" if h.match(text) else " (ممكن، من اسم الماركة)")
+                for h in hunts if h.match(text) or h.match_weak(text)]
         print("OCR:", text.replace("\n", " ")[:300])
         print("عرفته:" if hits else "ما عرفت شي.", *hits, sep="\n  ")
         return
