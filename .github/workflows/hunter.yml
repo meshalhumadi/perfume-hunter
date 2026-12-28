@@ -1,0 +1,67 @@
+name: perfume-hunter
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"      # كل ٥ دقايق (GitHub أحيانًا يتأخر)
+  workflow_dispatch:            # زر تشغيل يدوي
+
+concurrency:
+  group: perfume-hunter
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write                # لحفظ الحالة وإبقاء الجدولة شغّالة
+
+jobs:
+  hunt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install OCR
+        run: |
+          sudo apt-get install -y -qq --no-install-recommends tesseract-ocr tesseract-ocr-ara > /dev/null 2>&1 || \
+          (sudo apt-get update -qq > /dev/null && sudo apt-get install -y -qq --no-install-recommends tesseract-ocr tesseract-ocr-ara > /dev/null)
+
+      - name: Install packages
+        run: pip install -q -r requirements.txt
+
+      - name: Restore state
+        uses: actions/cache/restore@v4
+        with:
+          path: state
+          key: hunter-state-${{ github.run_id }}
+          restore-keys: hunter-state-
+
+      - name: Hunt
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          TG_SESSION: ${{ secrets.TG_SESSION }}
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          HUNTS: ${{ secrets.HUNTS }}
+        run: python hunter.py
+
+      - name: Save state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: state
+          key: hunter-state-${{ github.run_id }}-${{ github.run_attempt }}
+
+      # GitHub يوقف الجدولة في المستودع العام بعد ٦٠ يوم بدون نشاط. مرة باليوم نعيد تفعيلها.
+      - name: Keep schedule alive
+        if: always() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$(date -u +%H)" = "03" ] && [ "$(date -u +%M)" -lt 10 ]; then
+            gh api -X PUT "repos/${{ github.repository }}/actions/workflows/hunter.yml/enable" > /dev/null || true
+          fi
