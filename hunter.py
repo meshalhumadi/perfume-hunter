@@ -185,17 +185,18 @@ class AlertBot:
             raise RuntimeError(f"{method} failed")
         return data["result"]
 
-    async def send(self, text, photo=None):
+    async def send(self, text, photo=None, to=None):
+        chat_id = to or self.owner
         try:
             if photo:
                 await self.call("sendPhoto", files={"photo": ("p.jpg", photo, "image/jpeg")},
-                                chat_id=str(self.owner), caption=text[:1024], parse_mode="HTML")
+                                chat_id=str(chat_id), caption=text[:1024], parse_mode="HTML")
             else:
-                await self.call("sendMessage", chat_id=self.owner, text=text, parse_mode="HTML",
+                await self.call("sendMessage", chat_id=chat_id, text=text, parse_mode="HTML",
                                 disable_web_page_preview=True)
             return True
         except Exception:
-            log.error("ما قدرت أرسل التنبيه. افتح البوت واضغط Start.")
+            log.error("ما قدرت أرسل رسالة (لازم المستخدم يضغط Start في البوت)")
             return False
 
 
@@ -240,59 +241,140 @@ def format_alert(hunt_name, how, chat, sender, text, msg_id):
     return "\n".join(parts)
 
 
-# ---------------------------------------------------------------- أوامر البوت
+# ---------------------------------------------------------------- المستخدمين والأوامر
+# state["users"] = {"<id>": {"name": str, "hunts": [[...]], "ok": bool, "ah": access_hash}}
+# صاحب البوت (أنت) موافق عليه دايمًا. أي أحد ثاني يضغط Start يوصلك طلبه، وتوافق بـ /approve.
 
-async def handle_commands(bot, state, owner_id):
-    """يقرأ الأوامر اللي أرسلتها للبوت من آخر تشغيل، ويرد عليها."""
+HELP = ("أوامري:\n/list عطورك اللي أدوّرها\n/add الاسم، اسم ثاني، اسم ثالث\n"
+        "/remove رقم العطر\n/status\n\n"
+        "الاسم اللي يبدأ بـ ~ (مثل ~Crivelli) يستخدم للصور بس، ويجيك معه تنبيه \"ممكن\".\n"
+        "أشيّك كل ٥ دقايق تقريبًا، فالرد على الأوامر يتأخر شوي.")
+OWNER_HELP = ("\n\nأوامر صاحب البوت:\n/users المشتركين\n/approve رقم الشخص: توافق على طلبه\n"
+              "/kick رقم الشخص: تشيله\n/photos on أو off: قراءة الصور للكل")
+
+
+def user_name(frm):
+    name = " ".join(x for x in [frm.get("first_name"), frm.get("last_name")] if x) or "بدون اسم"
+    return name + (f" (@{frm['username']})" if frm.get("username") else "")
+
+
+async def resolve_user(client, uid, frm):
+    """يجيب access_hash للشخص عشان نقدر نتأكد إنه عضو في القروب قبل ما نرسل له."""
+    from telethon.tl.functions.contacts import GetContactsRequest
+    try:
+        if frm.get("username"):
+            ent = await client.get_entity(frm["username"])
+            if ent.id == uid:
+                return ent.access_hash
+        await client(GetContactsRequest(hash=0))
+        ent = await client.get_entity(uid)
+        return ent.access_hash
+    except Exception:
+        return None
+
+
+async def handle_commands(client, bot, state, owner_id):
     try:
         updates = await bot.call("getUpdates", offset=state.get("bot_offset", 0), timeout=0,
                                  allowed_updates=["message"])
     except Exception:
         log.warning("ما قدرت أقرأ أوامر البوت")
         return
+    users = state["users"]
     for u in updates:
         state["bot_offset"] = u["update_id"] + 1
         m = u.get("message") or {}
-        if m.get("from", {}).get("id") != owner_id:
+        frm = m.get("from") or {}
+        uid = frm.get("id")
+        if not uid or m.get("chat", {}).get("type") != "private":
             continue
+        key = str(uid)
+        me_owner = uid == owner_id
+        user = users.get(key)
         text = (m.get("text") or "").strip()
         cmd, _, arg = text.partition(" ")
         cmd, arg = cmd.split("@")[0].lower(), arg.strip()
-        hunts = state["hunts"]
+
+        if not me_owner and not (user and user.get("ok")):
+            if user is None:
+                users[key] = {"name": user_name(frm), "hunts": [], "ok": False,
+                              "username": frm.get("username")}
+                await bot.send(f"{html.escape(user_name(frm))} يبي يستخدم بوت العطور.\n"
+                               f"للموافقة: /approve {uid}")
+                await bot.send("وصل طلبك لصاحب البوت، وبيوصلك رد لما يوافق.", to=uid)
+            continue
+
+        hunts = user["hunts"]
         if cmd in ("/start", "/help"):
-            await bot.send("أوامري:\n/list العطور اللي أدوّرها\n/add الاسم، اسم ثاني، اسم ثالث\n"
-                           "/remove رقم العطر\n/photos on أو off\n/status\n\n"
-                           "الاسم اللي يبدأ بـ ~ (مثل ~Crivelli) يستخدم للصور بس، ويجيك معه تنبيه \"ممكن\".\n"
-                           "أنا أشيّك كل ٥ دقايق تقريبًا، فالرد على الأوامر يتأخر شوي.")
+            await bot.send(HELP + (OWNER_HELP if me_owner else ""), to=uid)
         elif cmd == "/list":
             rows = [f"{i}. <b>{html.escape(h[0])}</b>: {html.escape('، '.join(h[1:]))}"
                     for i, h in enumerate(hunts, 1)]
-            await bot.send("\n".join(rows) or "القائمة فاضية. أضف: /add الاسم، اسم ثاني")
+            await bot.send("\n".join(rows) or "قائمتك فاضية. أضف: /add الاسم، اسم ثاني", to=uid)
         elif cmd == "/add":
             names = [n.strip() for n in re.split(r"[,،]", arg) if n.strip()]
             if names:
                 hunts.append(names)
-                await bot.send(f"أضفت {html.escape(names[0])}. صار عندي {len(hunts)} عطر.")
+                await bot.send(f"أضفت {html.escape(names[0])}. صار عندك {len(hunts)} عطر.", to=uid)
             else:
-                await bot.send("اكتبها كذا: /add Ambre Chromatique، امبر كروماتيك، كروماتيك")
+                await bot.send("اكتبها كذا: /add Ambre Chromatique، امبر كروماتيك، كروماتيك", to=uid)
         elif cmd == "/remove":
             if arg.isdigit() and 1 <= int(arg) <= len(hunts):
                 gone = hunts.pop(int(arg) - 1)
-                await bot.send(f"حذفت {html.escape(gone[0])}.")
+                await bot.send(f"حذفت {html.escape(gone[0])}.", to=uid)
             else:
-                await bot.send("اكتب رقم العطر من /list، مثل: /remove 2")
-        elif cmd == "/photos":
+                await bot.send("اكتب رقم العطر من /list، مثل: /remove 2", to=uid)
+        elif cmd == "/status":
+            last = state.get("last_run")
+            ago = f"قبل {int((time.time() - last) / 60)} دقيقة" if last else "ما فيه"
+            await bot.send(f"شغّال. أدوّر لك {len(hunts)} عطر.\nآخر فحص: {ago}.", to=uid)
+        elif me_owner and cmd == "/photos":
             if arg.lower() in ("on", "off"):
                 state["photos"] = arg.lower()
                 await bot.send(f"قراءة الصور: {'شغّالة' if arg.lower() == 'on' else 'طافية'}.")
             else:
                 await bot.send("اكتب /photos on أو /photos off")
-        elif cmd == "/status":
-            last = state.get("last_run")
-            ago = f"قبل {int((time.time() - last) / 60)} دقيقة" if last else "ما فيه"
-            await bot.send(f"شغّال. أراقب {len(hunts)} عطر.\nآخر فحص: {ago}.\n"
-                           f"قراءة الصور: {'شغّالة' if state.get('photos', 'on') == 'on' else 'طافية'}.\n"
-                           f"قروبات أتابعها: {len(state.get('last_ids', {}))}.")
+        elif me_owner and cmd == "/users":
+            rows = [f"{k}: {html.escape(v['name'])} - {'موافق' if v.get('ok') else 'ينتظر موافقتك'}"
+                    f" - {len(v['hunts'])} عطر" for k, v in users.items() if k != key]
+            await bot.send("\n".join(rows) or "ما فيه أحد غيرك.")
+        elif me_owner and cmd == "/approve":
+            target = users.get(arg)
+            if not target:
+                await bot.send("اكتب رقم الشخص من /users، مثل: /approve 12345")
+                continue
+            ah = await resolve_user(client, int(arg), {"username": target.get("username")})
+            if ah is None:
+                await bot.send(f"ما قدرت أتعرف على حساب {html.escape(target['name'])}. "
+                               "أضفه في جهات اتصالك في تلقرام، أو خله يحط له يوزرنيم، وبعدها /approve مرة ثانية.")
+                continue
+            target.update(ok=True, ah=ah)
+            await bot.send(f"وافقت على {html.escape(target['name'])}. بيوصله تنبيه بس من القروبات اللي هو فيها.")
+            await bot.send("تمت الموافقة. أضف عطورك بـ /add، واكتب /help تشوف الأوامر.", to=int(arg))
+        elif me_owner and cmd == "/kick":
+            if arg in users and arg != key:
+                gone = users.pop(arg)
+                await bot.send(f"شلت {html.escape(gone['name'])} من البوت.")
+            else:
+                await bot.send("اكتب رقم الشخص من /users، مثل: /kick 12345")
+
+
+async def is_member(client, state, chat_entity, cid, uid, ah):
+    """هل الشخص عضو في القروب؟ نخزّن الجواب يوم كامل. لو ما نقدر نتأكد، الجواب لا."""
+    from telethon.tl.types import InputPeerUser
+    cache = state.setdefault("members", {})
+    k = f"{cid}:{uid}"
+    hit = cache.get(k)
+    if hit and time.time() - hit[1] < 86400:
+        return hit[0]
+    ok = False
+    try:
+        perms = await client.get_permissions(chat_entity, InputPeerUser(uid, ah))
+        ok = bool(perms) and not perms.has_left
+    except Exception:
+        ok = False
+    cache[k] = [ok, time.time()]
+    return ok
 
 
 # ---------------------------------------------------------------- التشغيل الواحد
@@ -308,29 +390,35 @@ async def run_once():
 
     state = load_state()
     first_run = not state
-    if "hunts" not in state:
-        state["hunts"] = parse_hunts(env.get("HUNTS", "")) or DEFAULT_HUNTS
     state.setdefault("last_ids", {})
     state.setdefault("seen", {})
+    state.setdefault("users", {})
     now = time.time()
     state["seen"] = {k: v for k, v in state["seen"].items() if now - v < KEEP_DAYS * 86400}
+    state["members"] = {k: v for k, v in state.get("members", {}).items() if now - v[1] < 86400}
 
     client = TelegramClient(StringSession(env["TG_SESSION"]), int(env["TG_API_ID"]), env["TG_API_HASH"])
     await client.connect()
     if not await client.is_user_authorized():
         sys.exit("الجلسة (TG_SESSION) انتهت أو غلط. سوّ جلسة جديدة بـ setup.py.")
     me = await client.get_me()
+    owner = str(me.id)
+    users = state["users"]
+    if owner not in users:
+        users[owner] = {"name": "أنت", "ok": True,
+                        "hunts": state.pop("hunts", None) or parse_hunts(env.get("HUNTS", "")) or DEFAULT_HUNTS}
     bot = AlertBot(env["BOT_TOKEN"], me.id)
     bot_info = await bot.call("getMe")
 
-    await handle_commands(bot, state, me.id)
-    hunts = [Hunt(h) for h in state["hunts"]]
+    await handle_commands(client, bot, state, me.id)
+    # (صاحب العطر، العطر)
+    hunts = [(uid, Hunt(h)) for uid, u in users.items() if u.get("ok") for h in u["hunts"]]
     photos_on = state.get("photos", "on") == "on"
     cutoff = now - FIRST_RUN_MINUTES * 60
 
     if first_run:
-        await bot.send(f"صياد العطور اشتغل، ويراقب {len(hunts)} عطر. "
-                       "أشيّك كل ٥ دقايق تقريبًا. اكتب /list تشوف القائمة.")
+        await bot.send(f"صياد العطور اشتغل، ويراقب {len(users[owner]['hunts'])} عطر. "
+                       "أشيّك كل ٥ دقايق تقريبًا. اكتب /help تشوف الأوامر.")
 
     chats = msgs = photo_count = alerts = 0
     async for dialog in client.iter_dialogs():
@@ -342,7 +430,6 @@ async def run_once():
         cid = str(dialog.id)
         last_id = state["last_ids"].get(cid)
         if last_id is None:
-            # قروب جديد علينا: نبدأ من الحين، ونقرأ بس آخر ٢٠ دقيقة
             state["last_ids"][cid] = top.id
             if top.date.timestamp() < cutoff:
                 continue
@@ -359,7 +446,6 @@ async def run_once():
             new_last = max(new_last, msg.id)
         state["last_ids"][cid] = max(new_last, top.id)
 
-        # نجمع الألبومات: النص في رسالة والصور في رسائل
         groups = {}
         for msg in reversed(batch):
             if msg.out:
@@ -371,52 +457,59 @@ async def run_once():
             msgs += 1
             text = "\n".join(m.message for m in items if m.message)
             first = items[0]
-            found = []
-            for h in hunts:
+            found = []  # (uid, hunt, how, photo, extra_key)
+            for uid, h in hunts:
+                if first.sender_id and str(first.sender_id) == uid:
+                    continue  # ما ننبه الشخص على إعلانه هو
                 alias = h.match(text)
                 if alias:
-                    found.append((h, f"لقيت \"{alias}\" في النص", None, None))
-            left = [h for h in hunts if h not in [f[0] for f in found]]
+                    found.append((uid, h, f"لقيت \"{alias}\" في النص", None, None))
+            left = [(uid, h) for uid, h in hunts if not any(f[0] == uid and f[1] is h for f in found)
+                    and not (first.sender_id and str(first.sender_id) == uid)]
             if left and photos_on:
                 for m in [m for m in items if m.photo][:3]:
                     if photo_count >= MAX_PHOTOS_PER_RUN or not left:
                         break
                     pid = f"img:{m.photo.id}"
                     if pid in state["seen"]:
-                        continue  # نفس الصورة انعاد توجيهها
+                        continue
                     state["seen"][pid] = now
                     data = await client.download_media(m, file=bytes)
                     photo_count += 1
                     if not data:
                         continue
                     seen_text = ocr_text(data)
-                    for h in list(left):
+                    jpeg = None
+                    for uid, h in list(left):
                         alias = h.match(seen_text, fuzzy_extra=1)
                         weak = None if alias else h.match_weak(seen_text)
                         if alias or weak:
                             how = ("قريت اسمه في الصورة" if alias else
                                    f"الصورة فيها \"{weak}\"، ممكن يكون هو، شيّك عليها")
-                            found.append((h, how, small_jpeg(data), f"p:{h.name}:{m.photo.id}"))
-                            left.remove(h)
+                            jpeg = jpeg or small_jpeg(data)
+                            found.append((uid, h, how, jpeg, f"p:{uid}:{h.name}:{m.photo.id}"))
+                            left.remove((uid, h))
             if not found:
                 continue
 
             sender = await first.get_sender()
             sender_id = getattr(sender, "id", 0)
             th = hashlib.sha1(normalize(text)[:300].encode()).hexdigest()[:12] if text.strip() else None
-            for h, how, photo, extra in found:
-                k = f"m:{cid}:{gkey}:{h.name}"
-                rk = f"t:{h.name}:{sender_id}:{th}" if th else None
+            chat = await first.get_chat()
+            for uid, h, how, photo, extra in found:
+                k = f"m:{uid}:{cid}:{gkey}:{h.name}"
+                rk = f"t:{uid}:{h.name}:{sender_id}:{th}" if th else None
                 if k in state["seen"]:
                     continue
-                if rk and now - state["seen"].get(rk, 0) < REPOST_HOURS * 3600:
+                if (rk and now - state["seen"].get(rk, 0) < REPOST_HOURS * 3600) or \
+                        (extra and extra in state["seen"]):
                     state["seen"][k] = now
                     continue
-                if extra and extra in state["seen"]:
-                    state["seen"][k] = now
-                    continue
-                chat = await first.get_chat()
-                if await bot.send(format_alert(h.name, how, chat, sender, text, first.id), photo=photo):
+                if uid != owner:
+                    u = users.get(uid) or {}
+                    if not u.get("ah") or not await is_member(client, state, dialog.entity, cid, int(uid), u["ah"]):
+                        continue  # ما نرسل لصاحبك من قروب هو مو فيه
+                if await bot.send(format_alert(h.name, how, chat, sender, text, first.id), photo=photo, to=int(uid)):
                     alerts += 1
                 for key in (k, rk, extra):
                     if key:
@@ -425,8 +518,8 @@ async def run_once():
     state["last_run"] = now
     save_state(state)
     await client.disconnect()
-    # أرقام بس، لأن السجل عام
-    log.info("checked chats=%d posts=%d photos=%d alerts=%d", chats, msgs, photo_count, alerts)
+    log.info("checked chats=%d posts=%d photos=%d alerts=%d users=%d", chats, msgs, photo_count, alerts, len(users))
+
 
 
 def main():
