@@ -327,7 +327,8 @@ async def handle_commands(client, bot, state, owner_id):
         elif cmd == "/status":
             last = state.get("last_run")
             ago = f"قبل {int((time.time() - last) / 60)} دقيقة" if last else "ما فيه"
-            await bot.send(f"شغّال. أدوّر لك {len(hunts)} عطر.\nآخر فحص: {ago}.", to=uid)
+            extra = f"\nقروبات وقنوات أتابعها: {len(state.get('last_ids', {}))}." if me_owner else ""
+            await bot.send(f"شغّال. أدوّر لك {len(hunts)} عطر.\nآخر فحص: {ago}.{extra}", to=uid)
         elif me_owner and cmd == "/photos":
             if arg.lower() in ("on", "off"):
                 state["photos"] = arg.lower()
