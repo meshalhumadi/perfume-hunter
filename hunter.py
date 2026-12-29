@@ -33,7 +33,7 @@ MAX_PHOTOS_PER_RUN = 60       # سقف لقراءة الصور عشان التش
 REPOST_HOURS = 24
 KEEP_DAYS = 7
 DEFAULT_HUNTS = [["Ambre Chromatique", "امبر كروماتيك", "عنبر كروماتيك", "كروماتيك",
-                  "Chromatique", "Chromatic", "Ambre Chromatic", "~Crivelli", "~كريفيلي"]]
+                  "Chromatique", "Chromatic", "Ambre Chromatic"]]
 
 log = logging.getLogger("hunter")
 
@@ -248,8 +248,8 @@ def format_alert(hunt_name, how, chat, sender, text, msg_id):
 # صاحب البوت (أنت) موافق عليه دايمًا. أي أحد ثاني يضغط Start يوصلك طلبه، وتوافق بـ /approve.
 
 HELP = ("أوامري:\n/list عطورك اللي أدوّرها\n/add الاسم، اسم ثاني، اسم ثالث\n"
-        "/remove رقم العطر\n/status\n\n"
-        "الاسم اللي يبدأ بـ ~ (مثل ~Crivelli) يستخدم للصور بس، ويجيك معه تنبيه \"ممكن\".\n"
+        "/edit رقم العطر والأسماء الجديدة: تبدّل أسماءه\n/remove رقم العطر\n/status\n\n"
+        "الاسم اللي يبدأ بـ ~ يستخدم للصور بس، ويجيك معه تنبيه \"ممكن\". لا تحط اسم الماركة لحاله، يكثر التنبيهات.\n"
         "أشيّك كل ٥ دقايق تقريبًا، فالرد على الأوامر يتأخر شوي.")
 OWNER_HELP = ("\n\nأوامر صاحب البوت:\n/users المشتركين\n/approve رقم الشخص: توافق على طلبه\n"
               "/kick رقم الشخص: تشيله\n/photos on أو off: قراءة الصور للكل")
@@ -320,6 +320,17 @@ async def handle_commands(client, bot, state, owner_id):
                 await bot.send(f"أضفت {html.escape(names[0])}. صار عندك {len(hunts)} عطر.", to=uid)
             else:
                 await bot.send("اكتبها كذا: /add Ambre Chromatique، امبر كروماتيك، كروماتيك", to=uid)
+        elif cmd == "/edit":
+            num, _, rest = arg.partition(" ")
+            names = [n.strip() for n in re.split(r"[,،]", rest) if n.strip()]
+            if num.isdigit() and 1 <= int(num) <= len(hunts) and names:
+                old = hunts[int(num) - 1]
+                hunts[int(num) - 1] = names
+                await bot.send(f"عدّلت {html.escape(old[0])}. صار يدوّر على: "
+                               f"{html.escape('، '.join(names))}", to=uid)
+            else:
+                await bot.send("اكتبها كذا: /edit 1 Ambre Chromatique، امبر كروماتيك، كروماتيك\n"
+                               "الرقم من /list، وبعده كل الأسماء الجديدة.", to=uid)
         elif cmd == "/remove":
             if arg.isdigit() and 1 <= int(arg) <= len(hunts):
                 gone = hunts.pop(int(arg) - 1)
